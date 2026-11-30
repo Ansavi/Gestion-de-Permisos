@@ -226,3 +226,60 @@ function mantenimiento_editarPlantilla(token, idPlantilla, datos) {
   auditoria_registrar(sesion.usuario, 'Plantilla editada: ' + datos.nombrePlantilla, datos.nombrePlantilla, sesion.area);
   return { ok: true };
 }
+
+
+// ---------- DEPENDENCIAS (juzgado o área a la que pertenece la persona) ----------
+var HOJA_DEPENDENCIA = 'Mantenimiento_Dependencia';
+
+/** Crea la hoja si falta, con la dependencia inicial ADMINISTRACIÓN (Informática agrega los juzgados desde Mantenimiento). */
+function mantenimiento_asegurarDependencia_() {
+  if (SS.getSheetByName(HOJA_DEPENDENCIA)) return;
+  var hoja = SS.insertSheet(HOJA_DEPENDENCIA);
+  hoja.getRange(1, 1, 1, 2).setValues([['DEPENDENCIA', 'ESTADO']]).setFontWeight('bold');
+  hoja.setFrozenRows(1);
+  hoja.appendRow(['ADMINISTRACIÓN', 'Activo']);
+}
+
+function mantenimiento_listarDependencias() {
+  mantenimiento_asegurarDependencia_();
+  return util_leerComoObjetos(HOJA_DEPENDENCIA);
+}
+
+function mantenimiento_crearDependencia(token, nombre) {
+  var sesion = login_exigirArea_(token, 'Informática');
+  nombre = util_mayus(nombre);
+  if (!nombre) throw new Error('El nombre de la dependencia no puede quedar vacío.');
+  if (mantenimiento_nombreRepetido_(mantenimiento_listarDependencias(), 'DEPENDENCIA', nombre, -1)) {
+    throw new Error('Ya existe una dependencia llamada "' + nombre + '".');
+  }
+  util_obtenerHoja(HOJA_DEPENDENCIA).appendRow([nombre, 'Activo']);
+  auditoria_registrar(sesion.usuario, 'Dependencia creada: ' + nombre, nombre, sesion.area);
+  return { ok: true };
+}
+
+function mantenimiento_editarDependencia(token, nombreActual, nombreNuevo) {
+  var sesion = login_exigirArea_(token, 'Informática');
+  nombreNuevo = util_mayus(nombreNuevo);
+  if (!nombreNuevo) throw new Error('El nombre de la dependencia no puede quedar vacío.');
+  var filas = mantenimiento_listarDependencias();
+  var fila = filas.filter(function (d) { return d.DEPENDENCIA === nombreActual; })[0];
+  if (!fila) throw new Error('No se encontró la dependencia ' + nombreActual);
+  if (mantenimiento_nombreRepetido_(filas, 'DEPENDENCIA', nombreNuevo, fila._fila)) {
+    throw new Error('Ya existe una dependencia llamada "' + nombreNuevo + '".');
+  }
+  util_obtenerHoja(HOJA_DEPENDENCIA).getRange(fila._fila, 1).setValue(nombreNuevo);
+  var actualizadas = nombreActual !== nombreNuevo
+    ? mantenimiento_reemplazarEnColumna_(HOJA_SOLICITUDES, 'DEPENDENCIA', nombreActual, nombreNuevo) : 0;
+  auditoria_registrar(sesion.usuario, 'Dependencia editada: "' + nombreActual + '" → "' + nombreNuevo + '"', nombreNuevo, sesion.area, actualizadas + ' solicitudes actualizadas');
+  return { ok: true };
+}
+
+function mantenimiento_cambiarEstadoDependencia(token, nombre, nuevoEstado) {
+  var sesion = login_exigirArea_(token, 'Informática');
+  if (['Activo', 'Inactivo'].indexOf(nuevoEstado) === -1) throw new Error('Estado no válido: ' + nuevoEstado);
+  var fila = mantenimiento_listarDependencias().filter(function (d) { return d.DEPENDENCIA === nombre; })[0];
+  if (!fila) throw new Error('No se encontró la dependencia ' + nombre);
+  util_obtenerHoja(HOJA_DEPENDENCIA).getRange(fila._fila, 2).setValue(nuevoEstado);
+  auditoria_registrar(sesion.usuario, 'Dependencia ' + nombre + ' marcada como ' + nuevoEstado, nombre, sesion.area);
+  return { ok: true };
+}
