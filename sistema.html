@@ -144,7 +144,7 @@
   /* Todo texto escrito se ve en MAYÚSCULA (el valor real se convierte por JS y el servidor).
      Exentos: campos marcados con data-sin-mayus (IDs/enlaces de Drive, que distinguen mayúsculas). */
   input[type=text]:not([data-sin-mayus]){text-transform:uppercase;}
-  td, .queue-item, #mantSedes, #mantPerfiles, #mantSistemas, #mantPlantillas{text-transform:uppercase;}
+  td, .queue-item, #mantSedes, #mantPerfiles, #mantDependencias, #mantSistemas, #mantPlantillas{text-transform:uppercase;}
   /* Detalle de avance por acceso */
   .etapa{display:inline-block;padding:2px 9px;border-radius:20px;font-size:11px;font-weight:500;white-space:nowrap;background:#EDE3D0;color:var(--ink-soft);text-transform:uppercase;}
   .etapa-resuelto{background:var(--ok-soft);color:var(--ok);}
@@ -264,6 +264,9 @@
               <div class="field" id="apellidosField"><label>Apellidos</label><input type="text" id="apellidosInput" placeholder="Solo letras"><div class="msg error">No se permiten números.</div></div>
               <div class="field" id="nombresField"><label>Nombres</label><input type="text" id="nombresInput" placeholder="Solo letras"><div class="msg error">No se permiten números.</div></div>
             </div>
+            <div class="row">
+              <div class="field" id="dependenciaField"><label>Dependencia (juzgado o área)</label><select id="dependenciaInput"><option value="">Cargando…</option></select></div>
+            </div>
           </div>
 
           <div class="card">
@@ -341,7 +344,6 @@
             <div class="hint" id="itDetalleSub"></div>
             <div id="itPdf" style="margin-bottom:12px;"></div>
             <div id="itCredBox" style="display:none;margin-bottom:12px;padding:12px 14px;background:var(--gold-soft);border:1px solid #DCC581;border-radius:8px;font-size:12.5px;"></div>
-            <div id="itDocBox" style="display:none;margin-bottom:12px;padding:12px 14px;background:#F4EBDD;border:1px solid #DCC9A8;border-radius:8px;font-size:12.5px;"></div>
             <div class="mgmt-list" id="mgmtList"></div>
             <div class="formfoot">
               <button class="btn btn-primary" id="saveProgressBtn" onclick="itGuardarAvance()">Guardar avance</button>
@@ -350,6 +352,12 @@
         </div>
 
         <div>
+          <div class="card" id="itDocsCard" style="display:none;">
+            <h2>Documentos generados (PDF)</h2>
+            <div class="hint">Se generan desde la plantilla de cada acceso y se guardan en una carpeta privada de Drive. Descárgalos desde aquí.</div>
+            <div id="itDocs"></div>
+          </div>
+
           <div class="card" id="itAvanceCard" style="display:none;">
             <h2>Avance calculado</h2>
             <div class="progress-wrap">
@@ -423,6 +431,13 @@
           <div id="mantPerfiles"><div class="hint">Cargando…</div></div>
           <div class="formfoot"><button class="btn btn-primary btn-sm" onclick="mantNuevo('perfil')">+ Nuevo perfil</button></div>
         </div>
+      </div>
+
+      <div class="card">
+        <h2>Dependencias</h2>
+        <div class="hint">Juzgados o áreas a las que pertenecen las personas (por ejemplo un juzgado, o ADMINISTRACIÓN). Se elige en la solicitud y se copia a los documentos. Nuevo / Editar / Activar / Inactivar.</div>
+        <div id="mantDependencias"><div class="hint">Cargando…</div></div>
+        <div class="formfoot"><button class="btn btn-primary btn-sm" onclick="depNuevo()">+ Nueva dependencia</button></div>
       </div>
 
       <div class="card">
@@ -600,13 +615,18 @@
       dni: document.getElementById('dniInput').value,
       apellidos: document.getElementById('apellidosInput').value,
       nombres: document.getElementById('nombresInput').value,
-      perfil: document.getElementById('perfilInput').value
+      perfil: document.getElementById('perfilInput').value,
+      dependencia: document.getElementById('dependenciaInput').value
     };
     const sistemasRequeridos = accesosRequeridos();
     const archivo = document.getElementById('fileInput').files[0];
 
     if (!datos.resolucion || !datos.fechaResolucion || !datos.dni || !datos.apellidos || !datos.nombres) {
       alert('Completa resolución, fecha de resolución, DNI, apellidos y nombres antes de notificar.');
+      return;
+    }
+    if (!datos.dependencia) {
+      alert('Selecciona la dependencia (juzgado o área) de la persona.');
       return;
     }
     if (dniField.classList.contains('error')) {
@@ -716,6 +736,7 @@
     if (destino === 'dashboard') dashCargar();
     if (destino === 'auditoria') audCargar();
     if (destino === 'correo') corCargar(true);
+    if (destino === 'admin-form') cargarDependenciasForm();
   }
 
   function cerrarSesion(){
@@ -798,6 +819,7 @@
   }
 
   function mantCargar(){
+    depCargar();
     const destinos = { sedes: 'mantSedes', perfiles: 'mantPerfiles', sistemas: 'mantSistemas', plantillas: 'mantPlantillas' };
     if (!sessionToken) {
       Object.keys(destinos).forEach(k => {
@@ -1240,6 +1262,7 @@
     const pdf = '<div style="margin-bottom:10px;">' + (s.TIENE_ADJUNTO
       ? '<button class="btn btn-ghost btn-sm" type="button" onclick="verResolucion(' + s.ITEM + ', this)">Ver resolución (PDF)</button>'
       : '<span style="font-size:12px;color:var(--ink-soft);">Esta solicitud no tiene PDF adjunto.</span>') + '</div>';
+    const dep = s.DEPENDENCIA ? '<div style="margin-bottom:8px;font-size:12px;color:var(--ink-soft);">Dependencia: <b style="color:var(--ink);">' + esc(s.DEPENDENCIA) + '</b></div>' : '';
     let cuerpo;
     if (!s.ACCESOS_TOTAL) {
       cuerpo = '<div style="color:var(--ink-soft);">' +
@@ -1257,7 +1280,7 @@
             '<span class="det-pct">' + a.PORCENTAJE + '%</span></div>';
         }).join('');
     }
-    return '<tr id="solDet' + i + '" style="display:none;background:#FBF5EA;"><td colspan="9" style="padding:12px 16px;text-transform:none;"><div class="det-caja">' + pdf + cuerpo + '</div></td></tr>';
+    return '<tr id="solDet' + i + '" style="display:none;background:#FBF5EA;"><td colspan="9" style="padding:12px 16px;text-transform:none;"><div class="det-caja">' + dep + pdf + cuerpo + '</div></td></tr>';
   }
 
   function solPintar(){
@@ -1291,7 +1314,7 @@
   }
 
   function limpiarFormularioSolicitud(){
-    ['resolucionInput', 'fechaResolucion', 'fechaSolicitud', 'dniInput', 'apellidosInput', 'nombresInput']
+    ['resolucionInput', 'fechaResolucion', 'fechaSolicitud', 'dniInput', 'apellidosInput', 'nombresInput', 'dependenciaInput']
       .forEach(id => { document.getElementById(id).value = ''; });
     document.getElementById('dniField').classList.remove('error', 'ok');
     document.getElementById('fileInput').value = '';
@@ -1306,7 +1329,7 @@
 
   function itAbrirVista(){
     IT.seleccionada = null; IT.detalle = null;
-    ['itDetalleCard', 'itAvanceCard', 'itHistorialCard'].forEach(id => { itId(id).style.display = 'none'; });
+    ['itDetalleCard', 'itDocsCard', 'itAvanceCard', 'itHistorialCard'].forEach(id => { itId(id).style.display = 'none'; });
     itCargarBandeja();
   }
 
@@ -1368,10 +1391,10 @@
       itId('mgmtList').innerHTML = '';
       itId('itPdf').innerHTML = '';
       itId('itCredBox').style.display = 'none';
-      itId('itDocBox').style.display = 'none';
+      itId('itDocsCard').style.display = 'none';
     }
     google.script.run
-      .withSuccessHandler(r => { if (IT.seleccionada !== item) return; IT.detalle = r; itPintarDetalle(); itCargarHistorial(item); })
+      .withSuccessHandler(r => { if (IT.seleccionada !== item) return; IT.detalle = r; itPintarDetalle(); itCargarHistorial(item); itCargarDocumentos(item); })
       .withFailureHandler(err => { itId('itDetalleSub').textContent = 'No se pudo cargar: ' + err.message; })
       .accesos_obtenerDetalleSolicitud(sessionToken, item);
   }
@@ -1379,7 +1402,7 @@
   function itPintarDetalle(){
     const s = IT.detalle.solicitud, etapas = IT.detalle.etapas, accesos = IT.detalle.accesos;
     itId('itDetalleTitulo').textContent = 'Accesos solicitados — ' + s.RESOLUCION;
-    itId('itDetalleSub').textContent = s.APELLIDOS + ', ' + s.NOMBRES + ' · DNI ' + s.DNI + ' · ' + s.PERFIL + ' · ' + s.SEDE +
+    itId('itDetalleSub').textContent = s.APELLIDOS + ', ' + s.NOMBRES + ' · DNI ' + s.DNI + ' · ' + s.PERFIL + (s.DEPENDENCIA ? ' · ' + s.DEPENDENCIA : '') + ' · ' + s.SEDE +
       ' · solicitada el ' + (s.FECHA_SOLICITUD || '—') + '. Actualiza la etapa de cada acceso conforme avanzas.';
     itId('itPdf').innerHTML = s.TIENE_ADJUNTO
       ? '<button class="btn btn-ghost btn-sm" type="button" onclick="verResolucion(' + s.ITEM + ', this)">Ver resolución (PDF)</button>'
@@ -1399,7 +1422,7 @@
         '<div class="left"><span class="name">' + esc(a.SISTEMA) + '</span></div>' +
         '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">' +
           (a.ES_USUARIO_RED ? '<button class="btn btn-ghost btn-sm" type="button" onclick="itGenerarCredenciales(' + j + ')">Generar credenciales</button>' : '') +
-          (a.TIENE_PLANTILLA ? '<button class="btn btn-ghost btn-sm" type="button" onclick="itGenerarDocumento(' + j + ')">Generar documento</button>' : '') +
+          (a.TIENE_PLANTILLA ? '<button class="btn btn-ghost btn-sm" type="button" onclick="itGenerarDocumento(' + j + ', this)">Generar documento (PDF)</button>' : '') +
           '<select class="mgmt-status" data-j="' + j + '" onchange="itRecalcular()">' + opciones + '</select>' +
         '</div>' +
         (a.REQUIERE_VALOR ? '<div style="flex:1 1 100%;"><input type="text" class="mgmt-valor" data-j="' + j + '" data-sin-mayus value="' + esc(a.VALOR_ASIGNADO) + '" placeholder="Dato asignado (ej. usuario o correo)" style="' + estiloInput + '"></div>' : '') +
@@ -1453,20 +1476,62 @@
       .accesos_generarCredencialesEmpleado(sessionToken, a.ID_DETALLE, s.NOMBRES, s.APELLIDOS);
   }
 
-  function itGenerarDocumento(j){
+  function itGenerarDocumento(j, boton){
     const a = IT.detalle.accesos[j], s = IT.detalle.solicitud;
-    mostrarToast('Generando documento…');
+    const textoOriginal = boton.textContent;
+    boton.disabled = true; boton.textContent = 'Generando PDF…';
+    const restaurar = () => { boton.disabled = false; boton.textContent = textoOriginal; };
+    mostrarToast('Generando el PDF: puede tardar unos segundos…', 6000);
     google.script.run
       .withSuccessHandler(r => {
-        const box = itId('itDocBox');
-        box.style.display = 'block';
-        box.innerHTML = '<b>Documento generado</b> — <a href="' + esc(r.urlDocumento) + '" target="_blank" rel="noopener" style="color:var(--navy);font-weight:600;">Abrir documento</a>' +
-          '<div style="font-size:11px;color:var(--ink-soft);margin-top:6px;">Puede contener datos de menores: compártelo solo con quien corresponda.</div>';
-        mostrarToast('Documento generado');
+        restaurar();
+        mostrarToast('Documento generado. Descárgalo en "Documentos generados".', 5000);
+        itCargarDocumentos(IT.seleccionada);
         itCargarHistorial(IT.seleccionada);
       })
-      .withFailureHandler(err => alert('No se pudo generar el documento: ' + err.message))
+      .withFailureHandler(err => { restaurar(); alert('No se pudo generar el documento: ' + err.message); })
       .accesos_generarDocumento(sessionToken, s.ITEM, a.SISTEMA);
+  }
+
+  // Documentos PDF ya generados de la solicitud abierta
+  function itCargarDocumentos(item){
+    const cont = itId('itDocs');
+    itId('itDocsCard').style.display = 'block';
+    google.script.run
+      .withSuccessHandler(filas => {
+        if (IT.seleccionada !== item) return;
+        cont.innerHTML = (filas || []).length
+          ? filas.map(d =>
+              '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);">' +
+                '<span style="min-width:0;"><b style="font-size:12.5px;word-break:break-word;">' + esc(d.ARCHIVO_NOMBRE) + '</b>' +
+                '<br><span style="font-size:11px;color:var(--ink-soft);">' + esc(d.SISTEMA) + ' · ' + esc(d.FECHA_HORA) + ' · ' + esc(d.GENERADO_POR) + '</span></span>' +
+                '<button class="btn btn-ghost btn-sm" type="button" style="white-space:nowrap;" onclick="itDescargarDocumento(' + d.ID_DOCUMENTO + ', this)">Descargar PDF</button></div>').join('')
+          : '<div class="hint" style="margin:0;">Todavía no se generó ningún documento para esta solicitud. Usa "Generar documento (PDF)" en el acceso que tenga plantilla.</div>';
+      })
+      .withFailureHandler(err => { cont.innerHTML = '<div class="hint" style="margin:0;color:var(--warn);">No se pudo cargar: ' + esc(err.message) + '</div>'; })
+      .accesos_listarDocumentos(sessionToken, item);
+  }
+
+  function itDescargarDocumento(idDocumento, boton){
+    const textoOriginal = boton.textContent;
+    boton.disabled = true; boton.textContent = 'Descargando…';
+    const restaurar = () => { boton.disabled = false; boton.textContent = textoOriginal; };
+    google.script.run
+      .withSuccessHandler(r => { restaurar(); descargarArchivoPdf(r.nombre, r.base64); })
+      .withFailureHandler(err => { restaurar(); alert('No se pudo descargar el documento: ' + err.message); })
+      .accesos_descargarDocumento(sessionToken, idDocumento);
+  }
+
+  function descargarArchivoPdf(nombre, base64){
+    const binario = atob(base64);
+    const bytes = new Uint8Array(binario.length);
+    for (let i = 0; i < binario.length; i++) bytes[i] = binario.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = nombre;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    mostrarToast('Se descargó ' + nombre);
   }
 
   function itCargarHistorial(item){
@@ -1687,6 +1752,84 @@
       .withSuccessHandler(r => { restaurar(); mostrarToast('Correo de prueba enviado a ' + r.destino + '. Revisa su bandeja (y la carpeta de spam).', 6000); })
       .withFailureHandler(err => { restaurar(); alert(err.message); })
       .correo_enviarPrueba(sessionToken, c.ID_CONTACTO);
+  }
+
+  // ============ DEPENDENCIA (juzgado o área) ============
+  function cargarDependenciasForm(){
+    const sel = document.getElementById('dependenciaInput');
+    if (!sessionToken) { sel.innerHTML = '<option value="">Disponible al iniciar sesión</option>'; return; }
+    const actual = sel.value;
+    google.script.run
+      .withSuccessHandler(filas => {
+        const activas = (filas || []).filter(f => f.ESTADO === 'Activo').map(f => f.DEPENDENCIA);
+        sel.innerHTML = activas.length
+          ? '<option value="">Selecciona…</option>' + activas.map(d => '<option value="' + esc(d) + '">' + esc(d) + '</option>').join('')
+          : '<option value="">No hay dependencias: avisa a Informática</option>';
+        if (activas.indexOf(actual) !== -1) sel.value = actual;
+      })
+      .withFailureHandler(() => { sel.innerHTML = '<option value="">No se pudieron cargar las dependencias</option>'; })
+      .mantenimiento_listarDependencias();
+  }
+
+  // Mantenimiento de dependencias (mismo patrón que Sedes y Perfiles)
+  function depCargar(){
+    const cont = document.getElementById('mantDependencias');
+    if (!sessionToken) { cont.innerHTML = '<div class="hint">Disponible al iniciar sesión.</div>'; return; }
+    google.script.run
+      .withSuccessHandler(filas => { MANT.dependencias = filas || []; depPintar(); })
+      .withFailureHandler(err => { cont.innerHTML = '<div class="hint" style="color:var(--warn);">No se pudo cargar: ' + esc(err.message) + '</div>'; })
+      .mantenimiento_listarDependencias();
+  }
+
+  function depPintar(){
+    const cont = document.getElementById('mantDependencias');
+    const filas = MANT.dependencias || [];
+    if (!filas.length) { cont.innerHTML = '<div class="hint">Sin registros todavía.</div>'; return; }
+    cont.innerHTML = filas.map((f, i) => {
+      const activo = f.ESTADO === 'Activo';
+      const pill = activo
+        ? '<span style="background:var(--ok-soft);color:var(--ok);padding:3px 9px;border-radius:20px;font-size:11px;margin-right:8px;">Activo</span>'
+        : '<span style="background:#EDE3D0;color:var(--ink-soft);padding:3px 9px;border-radius:20px;font-size:11px;margin-right:8px;">Inactivo</span>';
+      const btnEstado = activo
+        ? '<button class="btn btn-ghost btn-sm" onclick="depCambiarEstado(' + i + ')">Inactivar</button>'
+        : '<button class="btn btn-gold btn-sm" onclick="depCambiarEstado(' + i + ')">Activar</button>';
+      return '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);">' +
+        '<span>' + esc(f.DEPENDENCIA) + '</span><span style="white-space:nowrap;">' + pill +
+        '<button class="btn btn-ghost btn-sm" onclick="depEditar(' + i + ')">Editar</button> ' + btnEstado + '</span></div>';
+    }).join('');
+  }
+
+  function depNuevo(){
+    abrirModal('Nueva dependencia', [{ id: 'nombre', tipo: 'text', label: 'Nombre de la dependencia (juzgado o área)', placeholder: 'Ej. 1° JUZGADO DE FAMILIA' }], v => {
+      const nombre = v.nombre.toUpperCase();
+      if (!nombre) return modalError('Escribe un nombre.');
+      if (nombreRepetido(MANT.dependencias || [], 'DEPENDENCIA', nombre, -1)) return modalError('Ya existe ese nombre.');
+      mantEjecutar('mantenimiento_crearDependencia', [sessionToken, nombre], 'Dependencia creada');
+    });
+  }
+
+  function depEditar(i){
+    const actual = MANT.dependencias[i].DEPENDENCIA;
+    abrirModal('Editar dependencia', [{ id: 'nombre', tipo: 'text', label: 'Nombre', valor: actual }], v => {
+      const nombre = v.nombre.toUpperCase();
+      if (!nombre) return modalError('Escribe un nombre.');
+      if (nombre === actual) return cerrarModal();
+      if (nombreRepetido(MANT.dependencias, 'DEPENDENCIA', nombre, i)) return modalError('Ya existe ese nombre.');
+      mantEjecutar('mantenimiento_editarDependencia', [sessionToken, actual, nombre], 'Cambios guardados');
+    });
+  }
+
+  function depCambiarEstado(i){
+    const f = MANT.dependencias[i];
+    const nuevo = f.ESTADO === 'Activo' ? 'Inactivo' : 'Activo';
+    const aviso = nuevo === 'Inactivo'
+      ? '¿Inactivar "' + f.DEPENDENCIA + '"? Dejará de ofrecerse en solicitudes nuevas; las que ya la usan no cambian.'
+      : '¿Activar "' + f.DEPENDENCIA + '" de nuevo?';
+    if (!confirm(aviso)) return;
+    google.script.run
+      .withSuccessHandler(() => { depCargar(); mostrarToast('Estado actualizado: ' + nuevo); })
+      .withFailureHandler(err => alert('No se pudo cambiar el estado: ' + err.message))
+      .mantenimiento_cambiarEstadoDependencia(sessionToken, f.DEPENDENCIA, nuevo);
   }
 
   // Todo campo de texto se convierte a MAYÚSCULA mientras se escribe,
