@@ -74,7 +74,7 @@ function solicitudes_asegurarFormatoDni_() {
 
 /**
  * Crea una solicitud en estado "borrador" (aún no notificada).
- * @param {Object} datos { resolucion, fechaResolucion, sede, dni, apellidos, nombres, perfil, adjunto: { nombre, base64 } }
+ * @param {Object} datos { resolucion, fechaResolucion, sede, dni, apellidos, nombres, perfil, dependencia, adjunto: { nombre, base64 } }
  * El DNI no puede repetirse (ver solicitudes_estadoDni_). El PDF de la resolución es obligatorio: se valida, se guarda en la carpeta restringida de Drive y su enlace
  * queda en ADJUNTO_URL. Si algo falla después de guardarlo, el archivo se manda a la papelera (no quedan huérfanos).
  */
@@ -84,6 +84,12 @@ function solicitudes_crear(token, datos) {
   if (!util_soloLetras(datos.apellidos) || !util_soloLetras(datos.nombres)) {
     throw new Error('Nombres y apellidos no pueden contener números.');
   }
+  var dependencia = util_mayus(datos.dependencia);
+  if (!dependencia) throw new Error('Selecciona la dependencia (juzgado o área) de la persona.');
+  var dependenciaValida = mantenimiento_listarDependencias().some(function (d) {
+    return util_mayus(d.DEPENDENCIA) === dependencia && d.ESTADO === 'Activo';
+  });
+  if (!dependenciaValida) throw new Error('La dependencia "' + dependencia + '" no está activa en Mantenimiento.');
   var dni = util_normalizarDni(datos.dni);
   if (dni.length !== 8) throw new Error('El DNI debe tener 8 dígitos.');
   solicitudes_exigirDniLibre_(dni, sesion, false); // aviso rápido, antes de subir el PDF
@@ -104,6 +110,9 @@ function solicitudes_crear(token, datos) {
     var colCreador = solicitudes_asegurarColumnaCreadoPor_(); // quién la registró: define quién la ve después
     while (fila.length < colCreador) fila.push('');
     fila[colCreador - 1] = String(sesion.usuario).toLowerCase();
+    var colDependencia = solicitudes_asegurarColumnaDependencia_(); // juzgado o área de la persona
+    while (fila.length < colDependencia) fila.push('');
+    fila[colDependencia - 1] = dependencia;
     hoja.appendRow(fila);
   } catch (error) {
     solicitudes_borrarAdjunto_(adjuntoUrl); // no dejar un PDF suelto si la solicitud no se pudo guardar
@@ -257,6 +266,7 @@ function solicitudes_listarConAvance(token, filtros) {
       PERFIL: s.PERFIL,
       NOTIFICADO: s.NOTIFICADO,
       TIENE_ADJUNTO: !!String(s.ADJUNTO_URL || '').trim(),
+      DEPENDENCIA: s.DEPENDENCIA || '',
       AVANCE: avance,
       ESTADO_GENERAL: avance >= 100 ? 'Completado' : (accesos.length === 0 || todosEnLaPrimeraEtapa ? 'Pendiente' : 'En proceso'),
       ACCESOS_RESUELTOS: accesos.filter(function (x) { return x.PORCENTAJE >= 100; }).length,
@@ -399,4 +409,19 @@ function solicitudes_obtenerAdjunto(token, itemSolicitud) {
 
   auditoria_registrar(sesion.usuario, 'Resolución (PDF) consultada', 'ITEM ' + itemSolicitud, sesion.area);
   return { nombre: archivo.getName(), base64: Utilities.base64Encode(archivo.getBlob().getBytes()) };
+}
+
+
+/**
+ * Columna DEPENDENCIA (juzgado o área de la persona). Si la hoja es anterior y no la tiene, la agrega sola
+ * al final. Devuelve el número de columna. Las solicitudes anteriores quedan con la dependencia vacía.
+ */
+function solicitudes_asegurarColumnaDependencia_() {
+  var hoja = util_obtenerHoja(HOJA_SOLICITUDES);
+  var ancho = Math.max(hoja.getLastColumn(), 1);
+  var col = hoja.getRange(1, 1, 1, ancho).getValues()[0].indexOf('DEPENDENCIA') + 1;
+  if (col > 0) return col;
+  col = ancho + 1;
+  hoja.getRange(1, col).setValue('DEPENDENCIA').setFontWeight('bold');
+  return col;
 }
