@@ -60,10 +60,76 @@ function accesos_generarCredencialesEmpleado(token, idDetalle, nombres, apellido
   return { usuario: usuario, claveTemporal: claveTemporal }; // se muestra una sola vez en pantalla
 }
 
+var HOJA_DOCUMENTOS = 'Documentos_Generados';
+
 /**
- * Genera el documento a partir de la plantilla asociada al sistema (ej. RENIEC
- * — Consulta de menores), reemplazando los marcadores {{CAMPO}} con los datos
- * de la solicitud, y lo guarda en Drive.
+ * Datos de la solicitud que una plantilla puede usar, con el nombre del marcador tal como se escribe en el
+ * Google Doc: {{DNI}}, {{NOMBRE_COMPLETO}}, {{DEPENDENCIA}}, etc. (sin distinguir mayúsculas ni espacios
+ * dentro de las llaves). "Cargo" es el Perfil de la solicitud.
+ */
+function accesos_datosParaPlantilla_(s) {
+  var accesos = util_leerComoObjetos(HOJA_DETALLE_ACCESOS)
+    .filter(function (d) { return Number(d.ITEM_SOLICITUD) === Number(s.ITEM) && d.REQUERIDO === 'SI'; })
+    .map(function (d) { return d.SISTEMA; });
+  return {
+    NOMBRES: String(s.NOMBRES || ''),
+    APELLIDOS: String(s.APELLIDOS || ''),
+    NOMBRE_COMPLETO: (String(s.NOMBRES || '') + ' ' + String(s.APELLIDOS || '')).trim(),
+    DNI: util_dniTexto(s.DNI),
+    PERFIL: String(s.PERFIL || ''),
+    CARGO: String(s.PERFIL || ''),
+    DEPENDENCIA: String(s.DEPENDENCIA || ''),
+    SEDE: String(s.SEDE || ''),
+    RESOLUCION: String(s.RESOLUCION || ''),
+    FECHA_RESOLUCION: util_fechaTexto(s.FECHA_RESOLUCION),
+    FECHA_SOLICITUD: util_fechaTexto(s.FECHA_SOLICITUD),
+    FECHA: Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy'),
+    ACCESOS: accesos.join(', ')
+  };
+}
+
+/** Nombres (en mayúscula, sin repetir) de los marcadores {{...}} que aparecen en un texto. */
+function accesos_marcadoresEn_(texto) {
+  var encontrados = {}, m, re = /\{\{\s*([^{}\s]+)\s*\}\}/g;
+  while ((m = re.exec(String(texto || ''))) !== null) encontrados[m[1].toUpperCase()] = true;
+  return Object.keys(encontrados);
+}
+
+/** replaceText interpreta \ y $ del reemplazo: se escapan para que los datos se copien tal cual. */
+function accesos_escaparReemplazo_(valor) {
+  return String(valor).replace(/\\/g, '\\\\').replace(/\$/g, '\\$');
+}
+
+/** Carpeta restringida de documentos generados; si no existe, se crea sola y se recuerda su ID. */
+function accesos_carpetaDocumentos_() {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty('CARPETA_DOCUMENTOS_GENERADOS_ID');
+  if (id) {
+    try { return DriveApp.getFolderById(id); } catch (e) { /* la borraron: se vuelve a crear */ }
+  }
+  var nombre = 'MVCLM - Documentos Generados (RESTRINGIDO)';
+  var existentes = DriveApp.getFoldersByName(nombre);
+  var carpeta = existentes.hasNext() ? existentes.next() : DriveApp.createFolder(nombre);
+  props.setProperty('CARPETA_DOCUMENTOS_GENERADOS_ID', carpeta.getId());
+  return carpeta;
+}
+
+/** Crea la hoja que registra cada PDF generado (para poder listarlo y descargarlo desde el sistema). */
+function accesos_asegurarHojaDocumentos_() {
+  if (SS.getSheetByName(HOJA_DOCUMENTOS)) return;
+  var encabezados = ['ID_DOCUMENTO', 'ITEM_SOLICITUD', 'SISTEMA', 'PLANTILLA', 'ARCHIVO_URL', 'ARCHIVO_NOMBRE', 'FECHA_HORA', 'GENERADO_POR'];
+  var hoja = SS.insertSheet(HOJA_DOCUMENTOS);
+  hoja.getRange(1, 1, 1, encabezados.length).setValues([encabezados]).setFontWeight('bold');
+  hoja.setFrozenRows(1);
+}
+
+/**
+ * Genera el documento de un acceso: copia la plantilla (Google Doc), reemplaza los marcadores {{...}} con los
+ * datos de la solicitud, lo exporta a PDF y lo guarda en la carpeta restringida de Drive. La copia intermedia
+ * en Google Docs se manda a la papelera: solo queda el PDF. Cada vez que se genera se crea un PDF nuevo.
+ *
+ * Se detiene con un mensaje claro (y sin generar nada) si la plantilla pide un dato que el sistema no tiene,
+ * o si la solicitud no tiene un dato que la plantilla necesita: nunca sale un PDF con "{{X}}" sin reemplazar.
  */
 function accesos_generarDocumento(token, itemSolicitud, nombreSistema) {
   var sesion = login_exigirArea_(token, 'Informática');
@@ -72,33 +138,95 @@ function accesos_generarDocumento(token, itemSolicitud, nombreSistema) {
     .filter(function (p) { return util_mayus(p.SISTEMA_ASOCIADO) === util_mayus(nombreSistema) && p.ESTADO === 'Activo'; })[0];
   if (!plantilla) throw new Error('No hay una plantilla activa asociada a "' + nombreSistema + '".');
 
-  var solicitud = util_leerComoObjetos(HOJA_SOLICITUDES).filter(function (s) { return s.ITEM === itemSolicitud; })[0];
+  var solicitud = util_leerComoObjetos(HOJA_SOLICITUDES)
+    .filter(function (s) { return Number(s.ITEM) === Number(itemSolicitud); })[0];
   if (!solicitud) throw new Error('No se encontró la solicitud ITEM ' + itemSolicitud);
 
-  var archivoPlantilla = DriveApp.getFileById(plantilla.ID_DOC_DRIVE_PLANTILLA);
-  var copia = archivoPlantilla.makeCopy(plantilla.NOMBRE_PLANTILLA + ' — ' + solicitud.DNI);
-  var doc = DocumentApp.openById(copia.getId());
-  var cuerpo = doc.getBody();
+  var valores = accesos_datosParaPlantilla_(solicitud);
 
-  var valores = {
-    NOMBRES: solicitud.NOMBRES,
-    APELLIDOS: solicitud.APELLIDOS,
-    DNI: solicitud.DNI,
-    FECHA: util_fechaHoy()
-  };
-  String(plantilla.CAMPOS_A_COMBINAR).split(',').forEach(function (campo) {
-    campo = campo.trim();
-    cuerpo.replaceText('{{' + campo + '}}', valores[campo] || '');
-  });
-  doc.saveAndClose();
+  var copia;
+  try {
+    copia = DriveApp.getFileById(String(plantilla.ID_DOC_DRIVE_PLANTILLA).trim()).makeCopy('TEMPORAL — ' + plantilla.NOMBRE_PLANTILLA);
+  } catch (e) {
+    throw new Error('No se pudo abrir la plantilla en Drive. Revisa el enlace en Mantenimiento y que la cuenta del sistema tenga acceso a ese documento.');
+  }
 
-  // El documento puede contener datos de menores: se guarda en la carpeta restringida creada por
-  // config_crearCarpetas (si existe), no suelto en "Mi unidad".
-  var carpetaId = PropertiesService.getScriptProperties().getProperty('CARPETA_DOCUMENTOS_GENERADOS_ID');
-  if (carpetaId) copia.moveTo(DriveApp.getFolderById(carpetaId));
-  auditoria_registrar(sesion.usuario, 'Documento generado: ' + plantilla.NOMBRE_PLANTILLA, 'ITEM ' + itemSolicitud, sesion.area);
+  var archivoPdf, nombrePdf;
+  try {
+    var doc;
+    try { doc = DocumentApp.openById(copia.getId()); }
+    catch (e) { throw new Error('La plantilla no es un documento de Google Docs.'); }
 
-  return { ok: true, urlDocumento: copia.getUrl() };
+    var secciones = [doc.getBody(), doc.getHeader(), doc.getFooter()].filter(function (x) { return !!x; });
+    var usados = {};
+    secciones.forEach(function (sec) { accesos_marcadoresEn_(sec.getText()).forEach(function (m) { usados[m] = true; }); });
+    var nombresUsados = Object.keys(usados);
+
+    var desconocidos = nombresUsados.filter(function (m) { return !Object.prototype.hasOwnProperty.call(valores, m); });
+    if (desconocidos.length) {
+      throw new Error('La plantilla pide datos que el sistema no tiene: ' + desconocidos.map(function (m) { return '{{' + m + '}}'; }).join(', ') +
+        '. Corrige la plantilla o pide agregar ese dato.');
+    }
+    var vacios = nombresUsados.filter(function (m) { return String(valores[m]).trim() === ''; });
+    if (vacios.length) {
+      throw new Error('Esta solicitud no tiene estos datos que la plantilla necesita: ' + vacios.map(function (m) { return '{{' + m + '}}'; }).join(', ') + '.');
+    }
+
+    secciones.forEach(function (sec) {
+      nombresUsados.forEach(function (m) {
+        sec.replaceText('(?i)\\{\\{\\s*' + m + '\\s*\\}\\}', accesos_escaparReemplazo_(valores[m]));
+      });
+    });
+    doc.saveAndClose();
+
+    var limpio = function (t) { return String(t || '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim(); };
+    nombrePdf = limpio(plantilla.NOMBRE_PLANTILLA) + ' — DNI ' + valores.DNI + ' — ' +
+      Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd-HHmm') + '.pdf';
+    archivoPdf = accesos_carpetaDocumentos_().createFile(copia.getAs('application/pdf').setName(nombrePdf));
+  } finally {
+    copia.setTrashed(true); // la copia intermedia con datos personales no debe quedarse en Drive
+  }
+
+  accesos_asegurarHojaDocumentos_();
+  var id = util_siguienteId(HOJA_DOCUMENTOS);
+  util_obtenerHoja(HOJA_DOCUMENTOS).appendRow([
+    id, itemSolicitud, plantilla.SISTEMA_ASOCIADO, plantilla.NOMBRE_PLANTILLA, archivoPdf.getUrl(), nombrePdf, util_fechaHoraAhora(), sesion.usuario
+  ]);
+  auditoria_registrar(sesion.usuario, 'Documento PDF generado: ' + plantilla.NOMBRE_PLANTILLA, 'ITEM ' + itemSolicitud, sesion.area);
+  return { ok: true, idDocumento: id, nombre: nombrePdf };
+}
+
+/** Documentos PDF ya generados de una solicitud, el más reciente primero. */
+function accesos_listarDocumentos(token, itemSolicitud) {
+  login_exigirArea_(token, 'Informática');
+  accesos_asegurarHojaDocumentos_();
+  return util_leerComoObjetos(HOJA_DOCUMENTOS)
+    .filter(function (d) { return Number(d.ITEM_SOLICITUD) === Number(itemSolicitud); })
+    .reverse()
+    .map(function (d) {
+      return {
+        ID_DOCUMENTO: d.ID_DOCUMENTO, SISTEMA: d.SISTEMA, PLANTILLA: d.PLANTILLA, ARCHIVO_NOMBRE: d.ARCHIVO_NOMBRE,
+        FECHA_HORA: util_fechaHoraTexto(d.FECHA_HORA), GENERADO_POR: d.GENERADO_POR
+      };
+    });
+}
+
+/**
+ * Entrega un PDF generado al navegador para descargarlo. Los archivos quedan privados en Drive: solo se
+ * descargan desde el sistema, y cada descarga queda en la auditoría.
+ */
+function accesos_descargarDocumento(token, idDocumento) {
+  var sesion = login_exigirArea_(token, 'Informática');
+  accesos_asegurarHojaDocumentos_();
+  var doc = util_leerComoObjetos(HOJA_DOCUMENTOS).filter(function (d) { return Number(d.ID_DOCUMENTO) === Number(idDocumento); })[0];
+  if (!doc) throw new Error('No se encontró el documento ' + idDocumento);
+  var m = String(doc.ARCHIVO_URL || '').match(/[-\w]{25,}/);
+  if (!m) throw new Error('Este documento no tiene un archivo asociado.');
+  var archivo;
+  try { archivo = DriveApp.getFileById(m[0]); }
+  catch (e) { throw new Error('No se pudo abrir el archivo en Drive (puede haberse movido o borrado).'); }
+  auditoria_registrar(sesion.usuario, 'Documento PDF descargado: ' + doc.PLANTILLA, 'ITEM ' + doc.ITEM_SOLICITUD, sesion.area);
+  return { nombre: doc.ARCHIVO_NOMBRE, base64: Utilities.base64Encode(archivo.getBlob().getBytes()) };
 }
 
 
@@ -119,7 +247,7 @@ function accesos_listarBandeja(token, incluirCompletadas) {
       var r = solicitudes_resumenAvance_(pcts, mapa.primeraEtapa);
       return {
         ITEM: s.ITEM, RESOLUCION: s.RESOLUCION, FECHA_SOLICITUD: util_fechaTexto(s.FECHA_SOLICITUD),
-        DNI: util_dniTexto(s.DNI), APELLIDOS: s.APELLIDOS, NOMBRES: s.NOMBRES, SEDE: s.SEDE, PERFIL: s.PERFIL,
+        DNI: util_dniTexto(s.DNI), APELLIDOS: s.APELLIDOS, NOMBRES: s.NOMBRES, SEDE: s.SEDE, PERFIL: s.PERFIL, DEPENDENCIA: s.DEPENDENCIA || '',
         AVANCE: r.avance, ESTADO_GENERAL: r.estado, ACCESOS_TOTAL: pcts.length, ACCESOS_RESUELTOS: r.resueltos
       };
     });
@@ -160,7 +288,7 @@ function accesos_obtenerDetalleSolicitud(token, itemSolicitud) {
       ITEM: solicitud.ITEM, RESOLUCION: solicitud.RESOLUCION, FECHA_RESOLUCION: util_fechaTexto(solicitud.FECHA_RESOLUCION),
       FECHA_SOLICITUD: util_fechaTexto(solicitud.FECHA_SOLICITUD), DNI: util_dniTexto(solicitud.DNI),
       TIENE_ADJUNTO: !!String(solicitud.ADJUNTO_URL || '').trim(),
-      APELLIDOS: solicitud.APELLIDOS, NOMBRES: solicitud.NOMBRES, SEDE: solicitud.SEDE, PERFIL: solicitud.PERFIL
+      APELLIDOS: solicitud.APELLIDOS, NOMBRES: solicitud.NOMBRES, SEDE: solicitud.SEDE, PERFIL: solicitud.PERFIL, DEPENDENCIA: solicitud.DEPENDENCIA || ''
     },
     etapas: etapas,
     accesos: accesos
