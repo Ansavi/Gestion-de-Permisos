@@ -97,6 +97,7 @@ function config_crearHojasYCampos() {
   });
 
   config_precargarCatalogos_();
+  mantenimiento_asegurarDependencia_(); // Mantenimiento_Dependencia (con ADMINISTRACIÓN)
   correo_asegurarHojas_(); // Correo_Contactos y Correo_Configuracion (envío desactivado hasta que se configure)
   return resultado;
 }
@@ -318,7 +319,7 @@ function config_asignarCreadorASolicitudesAntiguas() {
 // ======================================================================
 
 /** Hojas que guardan datos de USO (no son catálogos): se vacían al limpiar. */
-var HOJAS_DE_USO_ = ['Solicitudes', 'Detalle_Accesos', 'Auditoria'];
+var HOJAS_DE_USO_ = ['Solicitudes', 'Detalle_Accesos', 'Auditoria', 'Documentos_Generados'];
 
 /** Cuenta las filas de datos de una hoja (sin contar el encabezado). */
 function config_contarFilas_(nombreHoja) {
